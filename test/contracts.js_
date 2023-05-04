@@ -1,0 +1,203 @@
+const { expect } = require("chai");
+const { ethers } = require("hardhat");
+
+const { delay, fromBigNum, toBigNum } = require("./utils.js");
+const { formatUnits } = require("ethers/lib/utils.js");
+
+var owner;
+var userWallet;
+
+var CTokenToken;
+var stakingRouter;
+var treasury;
+var stakingPools = [];
+
+var isTest = true;
+
+describe("Create UserWallet", function () {
+
+    it("Create account", async function () {
+        [owner] = await ethers.getSigners();
+        console.log(owner.address, formatUnits(await ethers.provider.getBalance(owner.address)));
+
+        userWallet = ethers.Wallet.createRandom();
+        if (isTest) {
+            userWallet = userWallet.connect(ethers.provider);
+            var tx = await owner.sendTransaction({
+                to: userWallet.address,
+                value: ethers.utils.parseUnits("100", 18)
+            });
+            await tx.wait();
+        }
+    });
+});
+
+describe("Staking factory deploy", function () {
+
+    it("CTokenToken deploy", async function () {
+        const CToken = await ethers.getContractFactory("tempToken");
+        CTokenToken = await CToken.deploy(toBigNum("100000000000000"));
+        await CTokenToken.deployed();
+        console.log("CTokenToken : ", CTokenToken.address);
+    });
+
+    it("Router deploy", async function () {
+        const Router = await ethers.getContractFactory("StakingRouter");
+        stakingRouter = await Router.deploy(owner.address, CTokenToken.address);
+        await stakingRouter.deployed();
+
+        var treasuryAddress = await stakingRouter.treasury();
+        treasury = (await ethers.getContractFactory("Treasury")).attach(treasuryAddress);
+        console.log("stakingRouter : ", stakingRouter.address);
+        console.log("treasury : ", treasury.address);
+    });
+
+    it("pools1 deploy", async function () {
+        var gameInfo = {
+            feeRate: "10000",
+            gameName: "TEST"
+        }
+
+        var tx = await stakingRouter.create(gameInfo);
+        var res = await tx.wait();
+        let sumEvent = res.events.pop();
+        let stakingPoolAddress = sumEvent.args[0];
+
+        var stakingPool = (await ethers.getContractFactory("StakingPool")).attach(stakingPoolAddress);
+        stakingPools.push(stakingPool);
+        console.log("stakingPool1 : ", stakingPool.address);
+    });
+
+    it("pools2 deploy", async function () {
+        var gameInfo = {
+            feeRate: "10000",
+            gameName: "TEST2"
+        }
+
+        var tx = await stakingRouter.create(gameInfo);
+        var res = await tx.wait();
+        let sumEvent = res.events.pop();
+        let stakingPoolAddress = sumEvent.args[0];
+
+        var stakingPool = (await ethers.getContractFactory("StakingPool")).attach(stakingPoolAddress);
+        stakingPools.push(stakingPool);
+        console.log("stakingPool2 : ", stakingPool.address);
+    });
+
+});
+
+if (isTest) {
+    describe("pools test", function () {
+        it("stake test", async function () {
+            var stakingPool = stakingPools[0];
+
+            var tx = await CTokenToken.approve(stakingPool.address, toBigNum("10000000"));
+            await tx.wait();
+
+            var CTokenAddress = await stakingPool.tokenAddress();
+            console.log(CTokenAddress);
+            tx = await stakingPool.stake(toBigNum("1000000"));
+            await tx.wait();
+
+            var stakingPoolAmount = await stakingPool.totalSupply();
+            var poolAmount = await CTokenToken.balanceOf(stakingPool.address);
+
+            // 1000000 * 99% , 1000000 * 0.05%
+            expect(stakingPoolAmount).to.equal(toBigNum("990000"));
+            expect(poolAmount).to.equal(toBigNum("990000"));
+
+            console.log("step 1")
+            tx = await stakingPool.stake(toBigNum("1000000"));
+            await tx.wait();
+
+            var stakingPoolAmount = await stakingPool.totalSupply();
+            var poolAmount = await CTokenToken.balanceOf(stakingPool.address);
+            // 2000000 * 99% , 2000000 * 0.05%
+            expect(stakingPoolAmount).to.equal(toBigNum("1980000"));
+            expect(poolAmount).to.equal(toBigNum("1980000"));
+        });
+
+        it("deposit test", async function () {
+            var tx = await CTokenToken.approve(treasury.address, "10000000000000");
+            await tx.wait();
+
+            tx = await treasury.deposit("1000000");
+            await tx.wait();
+
+            var treasuryAmount = await CTokenToken.balanceOf(treasury.address);
+
+            // 1000000 
+            expect(treasuryAmount).to.equal(toBigNum("1000000", 0));
+        });
+
+    });
+
+    describe("game test", function () {
+        it("win lose test", async function () {
+
+            var stakingPoolId = "0";
+            console.log(fromBigNum(await CTokenToken.balanceOf(stakingRouter.address)));
+            console.log(fromBigNum(await CTokenToken.balanceOf(stakingPools[0].address)));
+            var tx = await stakingRouter.gameWin(stakingPoolId, toBigNum("10000"));
+            await tx.wait();
+
+            console.log(fromBigNum(await CTokenToken.balanceOf(stakingRouter.address)));
+            console.log(fromBigNum(await CTokenToken.balanceOf(stakingPools[0].address)));
+            tx = await stakingRouter.gameLose(stakingPoolId, toBigNum("10000"));
+            await tx.wait();
+        });
+    });
+
+
+    describe("withdraw test", function () {
+        it("staking withdraw test", async function () {
+            var stakingPool = stakingPools[0];
+
+            var stakeAmount = await stakingPool.balanceOf(owner.address);
+            var poolAmount = await CTokenToken.balanceOf(stakingPool.address);
+
+            console.log(fromBigNum(stakeAmount), fromBigNum(poolAmount));
+
+            var tx = await stakingPool.unstake(toBigNum("1000000"));
+            await tx.wait();
+
+            poolAmount = await CTokenToken.balanceOf(stakingPool.address);
+
+            // (980000 + 980000) /2
+            expect(poolAmount).to.equal(toBigNum("980000"));
+        });
+
+        /*
+            it("player withdraw test", async function () {
+                
+                var poolAmount = await CTokenToken.balanceOf(treasury.address);
+                
+                console.log(fromBigNum(poolAmount,0));
+        
+                var tx = await stakingRouter.withdraw(owner.address, "500000");
+                await tx.wait();
+        
+                poolAmount = await CTokenToken.balanceOf(treasury.address);
+                
+                //990000 + 100000
+                expect(poolAmount).to.equal(toBigNum("400000",0));
+            });
+        */
+    });
+
+    describe("ETH reward test", function () {
+        it("win lose test", async function () {
+
+            var stakingPoolId = "0";
+            console.log(fromBigNum(await CTokenToken.balanceOf(stakingRouter.address)));
+            console.log(fromBigNum(await CTokenToken.balanceOf(stakingPools[0].address)));
+            var tx = await stakingRouter.gameWin(stakingPoolId, toBigNum("10000"));
+            await tx.wait();
+
+            console.log(fromBigNum(await CTokenToken.balanceOf(stakingRouter.address)));
+            console.log(fromBigNum(await CTokenToken.balanceOf(stakingPools[0].address)));
+            tx = await stakingRouter.gameLose(stakingPoolId, toBigNum("500"));
+            await tx.wait();
+        });
+    });
+}
